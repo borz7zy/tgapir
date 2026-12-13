@@ -4,6 +4,8 @@
 //! to send and ends with a [`HandshakeResult`]. The caller wraps bodies in plain
 //! messages ([`crate::session::write_plain`]) and stores the key if it wants to.
 
+use std::sync::Arc;
+
 use mt_crypto::dh;
 use mt_crypto::mtproto::{AuthKey, handshake_tmp_key, new_nonce_hash};
 use mt_crypto::{Digest, Sha1, rand, rsa};
@@ -86,6 +88,8 @@ pub struct Handshake {
     /// `dc` as written into `p_q_inner_data` (10000+ on test servers, negative for media).
     dc: i32,
     test: bool,
+    /// Server keys besides the built-in one (CDN keys).
+    rsa_keys: Arc<[rsa::RsaKey]>,
     kind: KeyKind,
     retry_id: i64,
     time_offset: i32,
@@ -105,11 +109,18 @@ impl Handshake {
             new_nonce: rand::array(),
             dc,
             test,
+            rsa_keys: Arc::new([]),
             kind,
             retry_id: 0,
             time_offset: 0,
             server_time: 0,
         }
+    }
+
+    /// Also accept these server keys (for example the CDN keys of `help.getCdnConfig`).
+    pub fn with_rsa_keys(mut self, keys: Arc<[rsa::RsaKey]>) -> Self {
+        self.rsa_keys = keys;
+        self
     }
 
     /// Body of the first message (`req_pq_multi`).
@@ -134,7 +145,7 @@ impl Handshake {
         }
         self.server_nonce = res.server_nonce;
         let fps = res.server_public_key_fingerprints.iter().filter_map(Result::ok);
-        let key = rsa::key_for_fingerprints(fps, self.test).ok_or(HandshakeError::NoMatchingRsaKey)?;
+        let key = rsa::key_for_fingerprints(fps, self.test, &self.rsa_keys).ok_or(HandshakeError::NoMatchingRsaKey)?;
 
         let pq_bytes = res.pq.as_bytes();
         if pq_bytes.len() != 8 {

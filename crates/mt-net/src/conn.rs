@@ -106,6 +106,8 @@ pub(crate) struct Conn {
     media: bool,
     /// The session's temporary key was made for a media address.
     session_media: bool,
+    /// The datacenter is a CDN: permanent key only, anonymous init, no updates.
+    cdn: bool,
     tls: Option<Tls>,
     /// SOCKS5 handshake in progress (before TLS / transport).
     socks: Option<Socks5>,
@@ -151,6 +153,7 @@ impl Conn {
             tcfg: TransportConfig::default(),
             media: false,
             session_media: false,
+            cdn: false,
             tls: None,
             socks: None,
             transport: None,
@@ -346,6 +349,7 @@ impl Conn {
     }
 
     fn on_connected(&mut self, ctx: &mut Ctx) {
+        self.cdn = ctx.is_cdn(self.dc);
         let tcfg = &self.tcfg;
         let mut opening = BufMut::with_capacity(64);
         let dc_tag = if self.media { -self.dc } else { self.dc } as i16;
@@ -380,8 +384,9 @@ impl Conn {
     }
 
     /// The permanent key is known: use it, or (PFS) create a temporary key to bind to it.
+    /// CDN datacenters know no account, so there is nothing to bind to.
     fn with_perm_key(&mut self, ctx: &mut Ctx, k: KeyInfo) {
-        if ctx.pfs {
+        if ctx.pfs && !self.cdn {
             self.perm = Some(k);
             self.start_handshake(ctx, true);
         } else {
@@ -410,7 +415,7 @@ impl Conn {
     fn start_handshake(&mut self, ctx: &mut Ctx, temp: bool) {
         let kind = if temp { KeyKind::Temporary { expires_in: TEMP_KEY_TTL_S } } else { KeyKind::Permanent };
         self.hs_temp = temp;
-        let hs = Handshake::new(self.dc, ctx.test, self.media, kind);
+        let hs = Handshake::new(self.dc, ctx.test, self.media, kind).with_rsa_keys(ctx.rsa_keys.clone());
         let body = hs.start();
         self.hs = Some(hs);
         self.send_plain(ctx, &body);
@@ -427,7 +432,8 @@ impl Conn {
     }
 
     fn make_session(&mut self, ctx: &mut Ctx, k: KeyInfo) {
-        let mut s = Session::new(k.key, k.salt, k.time_offset, &ctx.init);
+        let init = if self.cdn { &ctx.init_cdn } else { &ctx.init };
+        let mut s = Session::new(k.key, k.salt, k.time_offset, init);
         for (req, body) in self.waiting.drain(..) {
             s.enqueue(req, body);
         }
@@ -516,7 +522,17 @@ impl Conn {
             Some(p) => Some(p.key.id_u64()),
             None => self.session.as_ref().map(|s| s.auth_key().id_u64()),
         };
-        self.fail_all(ctx, FailReason::AuthKeyInvalid);
+        if self.cdn {
+            // A CDN drops keys at will and knows no account: make a new key and send the
+            // unanswered requests again instead of failing them.
+            if let Some(mut s) = self.session.take() {
+                let mut reqs = s.take_requests();
+                reqs.extend(self.waiting.drain(..));
+                self.waiting = reqs.into();
+            }
+        } else {
+            self.fail_all(ctx, FailReason::AuthKeyInvalid);
+        }
         self.session = None;
         self.perm = None;
         self.temp_expires = 0;
@@ -825,13 +841,14 @@ impl Conn {
         match ev {
             Event::Result { req, body } => ctx.emit(NetEvent::Result { req, body }),
             Event::RpcError { req, code, message } => ctx.emit(NetEvent::RpcError { req, code, message }),
+            // Updates count only from the account's own datacenters, never from a CDN.
             Event::Update(body) => {
-                if self.kind == ConnKind::Main {
+                if self.kind == ConnKind::Main && !self.cdn {
                     ctx.emit(NetEvent::Update { dc, body })
                 }
             }
             Event::NewSession { .. } => {
-                if self.kind == ConnKind::Main {
+                if self.kind == ConnKind::Main && !self.cdn {
                     ctx.emit(NetEvent::NewSession { dc })
                 }
             }

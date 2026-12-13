@@ -50,6 +50,7 @@ fn main() {
             addr: std::net::SocketAddr::new(ip, o.port as u16),
             media_only: o.media_only,
             secret: o.secret.and_then(|s| s.0.try_into().ok()),
+            cdn: false,
         });
     }
     let media: Vec<_> = dcs.iter().filter(|o| o.id == dc && o.media_only).map(|o| o.addr).collect();

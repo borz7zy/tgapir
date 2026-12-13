@@ -97,6 +97,18 @@ pub struct InitParams {
 }
 
 impl InitParams {
+    /// The same parameters with the device and the user's languages hidden: CDN
+    /// datacenters must not receive private data from `initConnection`.
+    pub fn for_cdn(&self) -> InitParams {
+        InitParams {
+            device_model: "n/a".into(),
+            system_version: "n/a".into(),
+            system_lang_code: "en".into(),
+            lang_code: "en".into(),
+            ..self.clone()
+        }
+    }
+
     /// Serialized prefix: everything of `invokeWithLayer(initConnection(query))` before
     /// the query bytes.
     pub fn prefix(&self) -> Vec<u8> {

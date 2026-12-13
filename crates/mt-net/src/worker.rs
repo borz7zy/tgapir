@@ -11,7 +11,7 @@ use mt_proto::{Clock, Event, Framing, InitParams, TransportConfig};
 
 use crate::conn::{Conn, State};
 use crate::keys::{KeyInfo, Keys};
-use crate::{Command, ConnKind, DcOption, EventSink, FailReason, NetConfig, NetEvent, Proxy};
+use crate::{Command, ConnKind, DcOption, EventSink, FailReason, NetConfig, NetEvent, Proxy, RsaKey};
 
 pub(crate) const WAKER: Token = Token(usize::MAX);
 
@@ -48,7 +48,11 @@ pub(crate) struct Ctx {
     pub worker: usize,
     pub shared: Arc<Shared>,
     pub init: InitParams,
+    /// `init` with private fields hidden, for CDN datacenters.
+    pub init_cdn: InitParams,
     pub test: bool,
+    /// Extra server RSA keys (CDN).
+    pub rsa_keys: Arc<[RsaKey]>,
     pub pfs: bool,
     /// Scratch space for session events (reused, never reallocated in steady state).
     pub events: Vec<Event>,
@@ -73,7 +77,11 @@ impl Ctx {
         self.network && !self.paused
     }
 
-    /// Addresses to try for a connection, in order, with the transport for each.
+    /// Whether `dc` is a CDN datacenter.
+    pub fn is_cdn(&self, dc: i32) -> bool {
+        self.dcs.iter().any(|o| o.id == dc && o.cdn)
+    }
+
     /// SOCKS5 server to tunnel through, if one is configured.
     pub fn socks(&self) -> Option<(SocketAddr, Option<(&str, &str)>)> {
         match &self.proxy {
@@ -157,7 +165,9 @@ impl Worker {
                 worker: idx,
                 shared,
                 init: cfg.init.clone(),
+                init_cdn: cfg.init.for_cdn(),
                 test: cfg.test_servers,
+                rsa_keys: cfg.rsa_keys.clone().into(),
                 pfs: cfg.pfs,
                 events: Vec::with_capacity(64),
                 sink,
@@ -215,6 +225,7 @@ impl Worker {
                 }
             }
             Command::SetDcs(dcs) => ctx.dcs = dcs,
+            Command::SetRsaKeys(keys) => ctx.rsa_keys = keys,
             Command::KeyChanged { dc } => ctx.key_changes.push(dc),
             Command::ResetKey { dc } => {
                 if ctx.shared.keys.remove(dc, None) {

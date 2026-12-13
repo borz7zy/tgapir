@@ -19,7 +19,7 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicI64, AtomicPtr, Ordering};
 
 use jni_sys::*;
-use tgapir::{Bytes, Client, Config, ConnKind, DcOption, EventSink, InitParams, NetEvent, Proxy};
+use tgapir::{Bytes, Client, Config, ConnKind, DcOption, EventSink, InitParams, NetEvent, Proxy, RsaKey};
 
 static VM: AtomicPtr<JavaVM> = AtomicPtr::new(null_mut());
 
@@ -465,11 +465,57 @@ unsafe extern "system" fn n_set_dcs(
             let Some(ip) = ip else { continue };
             let addr = format!("{ip}:{}", portv[i]).parse().or_else(|_| format!("[{ip}]:{}", portv[i]).parse());
             if let Ok(addr) = addr {
-                out.push(DcOption { id: idv[i], addr, media_only: flagv[i] & 1 != 0, secret: None });
+                out.push(DcOption {
+                    id: idv[i],
+                    addr,
+                    media_only: flagv[i] & 1 != 0,
+                    secret: None,
+                    cdn: flagv[i] & 2 != 0,
+                });
             }
         }
         c.set_dcs(out);
     })
+}
+
+/// Returns how many of the PEM keys were accepted.
+unsafe extern "system" fn n_set_cdn_keys(env: *mut JNIEnv, _cls: jclass, h: jlong, pems: jobjectArray) -> jint {
+    guard(|| unsafe {
+        let Some(c) = client(h) else { return 0 };
+        let n = if pems.is_null() { 0 } else { jni!(env, GetArrayLength, pems) };
+        let mut keys = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            let s = jni!(env, GetObjectArrayElement, pems, i);
+            let pem = jstring_to_string(env, s);
+            jni!(env, DeleteLocalRef, s);
+            if let Some(k) = pem.as_deref().and_then(RsaKey::from_pem) {
+                keys.push(k);
+            }
+        }
+        let accepted = keys.len() as jint;
+        c.set_rsa_keys(keys);
+        accepted
+    })
+}
+
+/// The JSON of a push payload, or null if it does not decrypt with `secret`.
+unsafe extern "system" fn n_decrypt_push(env: *mut JNIEnv, _cls: jclass, secret: jbyteArray, p: jstring) -> jbyteArray {
+    guard(|| unsafe {
+        if secret.is_null() || jni!(env, GetArrayLength, secret) != 256 {
+            return None;
+        }
+        let mut key = [0u8; 256];
+        jni!(env, GetByteArrayRegion, secret, 0, 256, key.as_mut_ptr() as *mut jbyte);
+        let json = tgapir::decrypt_push(&key, &jstring_to_string(env, p)?).ok()?;
+        let arr = jni!(env, NewByteArray, json.len() as jsize);
+        if arr.is_null() {
+            clear_exception(env);
+            return None;
+        }
+        jni!(env, SetByteArrayRegion, arr, 0, json.len() as jsize, json.as_ptr() as *const jbyte);
+        Some(arr)
+    })
+    .unwrap_or(null_mut())
 }
 
 unsafe extern "system" fn n_reset_auth_key(_env: *mut JNIEnv, _cls: jclass, h: jlong, dc: jint) {
@@ -525,6 +571,8 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
                 n_set_socks_proxy as *mut c_void,
             ),
             method(c"nSetDcs", c"(J[I[Ljava/lang/String;[I[I)V", n_set_dcs as *mut c_void),
+            method(c"nSetCdnKeys", c"(J[Ljava/lang/String;)I", n_set_cdn_keys as *mut c_void),
+            method(c"nDecryptPush", c"([BLjava/lang/String;)[B", n_decrypt_push as *mut c_void),
             method(c"nResetAuthKey", c"(JI)V", n_reset_auth_key as *mut c_void),
             method(c"nRelease", c"(J)V", n_release as *mut c_void),
             method(c"nLayer", c"()I", n_layer as *mut c_void),

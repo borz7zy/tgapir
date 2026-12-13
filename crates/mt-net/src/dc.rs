@@ -29,6 +29,6 @@ const TEST: &[(i32, &str)] = &[
 pub fn default_dcs(test: bool) -> Vec<DcOption> {
     (if test { TEST } else { PROD })
         .iter()
-        .map(|(id, a)| DcOption { id: *id, addr: a.parse().unwrap(), media_only: false, secret: None })
+        .map(|(id, a)| DcOption { id: *id, addr: a.parse().unwrap(), media_only: false, secret: None, cdn: false })
         .collect()
 }

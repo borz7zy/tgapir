@@ -108,8 +108,26 @@ public final class NativeClient implements AutoCloseable {
     public boolean setSocksProxy(String host, int port, String user, String password) {
         return nSetSocksProxy(handle, host, port, user, password);
     }
-    /** Replace datacenter addresses (from help.getConfig). {@code flags} bit 0 = media only. */
+    /** {@link #setDcOptions} flags. */
+    public static final int DC_MEDIA_ONLY = 1, DC_CDN = 2;
+
+    /**
+     * Replace datacenter addresses (from help.getConfig, CDN entries included).
+     * {@code flags}: {@link #DC_MEDIA_ONLY}, {@link #DC_CDN}. CDN datacenters get their own key
+     * (see {@link #setCdnKeys}), no PFS or authorization, and never deliver updates.
+     */
     public void setDcOptions(int[] ids, String[] ips, int[] ports, int[] flags) { nSetDcs(handle, ids, ips, ports, flags); }
+    /**
+     * RSA keys of the CDN datacenters: the {@code public_key} PEM strings of help.getCdnConfig.
+     * Needed before upload.getCdnFile. Returns how many keys were accepted.
+     */
+    public int setCdnKeys(String[] pem) { return nSetCdnKeys(handle, pem); }
+    /**
+     * Decrypt a push notification. {@code secret} is the 256-byte key passed to
+     * account.registerDevice, {@code p} the payload's "p" field (base64url).
+     * Returns the UTF-8 JSON, or null if the payload is not for this key or is damaged.
+     */
+    public static byte[] decryptPush(byte[] secret, String p) { return nDecryptPush(secret, p); }
     public void resetAuthKey(int dc) { nResetAuthKey(handle, dc); }
     /** Give back a result/update frame. */
     public static void release(long frame) { nRelease(frame); }
@@ -136,6 +154,8 @@ public final class NativeClient implements AutoCloseable {
     private static native boolean nSetProxy(long h, String host, int port, String secret);
     private static native boolean nSetSocksProxy(long h, String host, int port, String user, String password);
     private static native void nSetDcs(long h, int[] ids, String[] ips, int[] ports, int[] flags);
+    private static native int nSetCdnKeys(long h, String[] pem);
+    private static native byte[] nDecryptPush(byte[] secret, String p);
     private static native void nResetAuthKey(long h, int dc);
     private static native void nRelease(long frame);
     private static native int nLayer();

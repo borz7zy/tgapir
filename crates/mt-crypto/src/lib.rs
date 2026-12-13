@@ -1,6 +1,7 @@
 //! Cryptography for MTProto: AES-256-IGE/CTR with hardware or table backends, the
-//! MTProto 2.0 message KDF, RSA_PAD, Diffie-Hellman checks, `pq` factorization and a
-//! buffered CSPRNG. All message operations work in place.
+//! MTProto 2.0 message KDF, RSA_PAD (built-in and CDN keys), push payload decryption,
+//! Diffie-Hellman checks, `pq` factorization and a buffered CSPRNG. All message
+//! operations work in place.
 
 #![cfg_attr(all(target_arch = "arm", feature = "neon-armv7"), feature(stdarch_arm_neon_intrinsics))]
 
@@ -12,6 +13,7 @@ pub mod dh;
 pub mod faketls;
 pub mod mtproto;
 pub mod pq;
+pub mod push;
 pub mod rand;
 pub mod rsa;
 pub mod srp;

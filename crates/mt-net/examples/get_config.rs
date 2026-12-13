@@ -29,7 +29,8 @@ fn main() {
     cfg.dcs = default_dcs(true);
     // TG_BAD_FIRST=1: an address that never answers goes first (happy eyeballs check)
     if std::env::var("TG_BAD_FIRST").as_deref() == Ok("1") {
-        let bad = DcOption { id: 2, addr: "10.255.255.1:443".parse().unwrap(), media_only: false, secret: None };
+        let bad =
+            DcOption { id: 2, addr: "10.255.255.1:443".parse().unwrap(), media_only: false, secret: None, cdn: false };
         cfg.dcs.insert(0, bad);
     }
 

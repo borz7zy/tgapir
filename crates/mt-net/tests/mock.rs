@@ -52,6 +52,8 @@ struct Query {
     body: Vec<u8>,
     /// Was wrapped in invokeWithLayer(initConnection(...)): (layer, api_id).
     init: Option<(i32, i32)>,
+    /// `device_model` of that initConnection.
+    device: Option<String>,
 }
 
 /// What to do with a query.
@@ -62,6 +64,8 @@ enum Action {
     Send(Vec<Vec<u8>>),
     /// Close the connection without answering.
     Drop,
+    /// Transport error -404 (the server does not know the auth key), then close.
+    KeyUnknown,
     Ignore,
 }
 
@@ -78,6 +82,8 @@ struct Conn {
     /// Seconds added to the server's clock in its msg_ids.
     time_shift: i64,
     counter: Arc<AtomicI64>,
+    /// Plain (unencrypted) messages seen: the client is creating a key.
+    plain: Arc<AtomicUsize>,
 }
 
 impl Conn {
@@ -92,6 +98,11 @@ impl Conn {
     fn read_packet(&mut self) -> Option<(i64, i64, i64, Vec<u8>)> {
         let len = u32::from_le_bytes(self.read_exact(4)?.try_into().unwrap()) & 0x7fff_ffff;
         let mut p = self.read_exact(len as usize)?;
+        if p.len() >= 8 && p[..8] == [0; 8] {
+            // a key exchange: the mock knows no RSA private key, so it hangs up
+            self.plain.fetch_add(1, Ordering::SeqCst);
+            return None;
+        }
         let end = 24 + (p.len() - 24) / 16 * 16;
         let plain = decrypt(&self.key, Side::Client, &mut p[..end]).expect("client packet decrypts");
         let rd = |o: usize| i64::from_le_bytes(plain[o..o + 8].try_into().unwrap());
@@ -147,16 +158,18 @@ fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
 
-/// Strip invokeWithLayer(initConnection(...)).
-fn unwrap_init(body: &[u8]) -> (Vec<u8>, Option<(i32, i32)>) {
+/// Strip invokeWithLayer(initConnection(...)); also returns its device_model.
+fn unwrap_init(body: &[u8]) -> (Vec<u8>, Option<(i32, i32)>, Option<String>) {
     if u32_at(body, 0) != INVOKE_WITH_LAYER {
-        return (body.to_vec(), None);
+        return (body.to_vec(), None, None);
     }
     let layer = u32_at(body, 4) as i32;
     assert_eq!(u32_at(body, 8), INIT_CONNECTION, "invokeWithLayer wraps initConnection");
     let flags = u32_at(body, 12);
     assert_eq!(flags & !1, 0, "no proxy params in these tests");
     let api_id = u32_at(body, 16) as i32;
+    assert!(body[20] < 254, "short device_model");
+    let device = String::from_utf8(body[21..21 + body[20] as usize].to_vec()).unwrap();
     let mut o = 20;
     for _ in 0..6 {
         o += tl_string_len(body, o);
@@ -166,7 +179,7 @@ fn unwrap_init(body: &[u8]) -> (Vec<u8>, Option<(i32, i32)>) {
         o += tl_string_len(body, o);
         o += 4;
     }
-    (body[o..].to_vec(), Some((layer, api_id)))
+    (body[o..].to_vec(), Some((layer, api_id)), Some(device))
 }
 
 struct Mock {
@@ -176,6 +189,8 @@ struct Mock {
     time_shift: Arc<AtomicI64>,
     /// rpc_drop_answer requests seen.
     drops: Arc<AtomicUsize>,
+    /// Key exchanges the client started.
+    plain: Arc<AtomicUsize>,
 }
 
 impl Mock {
@@ -188,7 +203,8 @@ impl Mock {
         let handler: Arc<Handler> = Arc::new(handler);
         let counter = Arc::new(AtomicI64::new(1));
         let drops = Arc::new(AtomicUsize::new(0));
-        let (q, c, t, d) = (queries.clone(), conns.clone(), time_shift.clone(), drops.clone());
+        let plain = Arc::new(AtomicUsize::new(0));
+        let (q, c, t, d, pl) = (queries.clone(), conns.clone(), time_shift.clone(), drops.clone(), plain.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
@@ -199,11 +215,12 @@ impl Mock {
                     time_shift: t.clone(),
                     counter: counter.clone(),
                     drops: d.clone(),
+                    plain: pl.clone(),
                 };
                 std::thread::spawn(move || serve(stream, n, sh));
             }
         });
-        Mock { addr, queries, conns, time_shift, drops }
+        Mock { addr, queries, conns, time_shift, drops, plain }
     }
 
     fn config(&self) -> NetConfig {
@@ -217,7 +234,7 @@ impl Mock {
             lang_code: "en".into(),
             layer: 236,
         });
-        cfg.dcs = vec![DcOption { id: 2, addr: self.addr, media_only: false, secret: None }];
+        cfg.dcs = vec![DcOption { id: 2, addr: self.addr, media_only: false, secret: None, cdn: false }];
         cfg.auth_keys = vec![(2, Box::new(key()))];
         cfg.pfs = false;
         cfg.workers = 1;
@@ -235,10 +252,11 @@ struct Shared {
     time_shift: Arc<AtomicI64>,
     counter: Arc<AtomicI64>,
     drops: Arc<AtomicUsize>,
+    plain: Arc<AtomicUsize>,
 }
 
 fn serve(mut stream: TcpStream, n: usize, sh: Shared) {
-    let Shared { queries, handler, time_shift, counter, drops } = sh;
+    let Shared { queries, handler, time_shift, counter, drops, plain } = sh;
     let mut init = [0u8; 64];
     if stream.read_exact(&mut init).is_err() {
         return;
@@ -262,6 +280,7 @@ fn serve(mut stream: TcpStream, n: usize, sh: Shared) {
         seq: 0,
         time_shift: 0,
         counter,
+        plain,
     };
     while let Some((salt, session_id, msg_id, body)) = c.read_packet() {
         c.session_id = session_id;
@@ -313,8 +332,8 @@ fn serve(mut stream: TcpStream, n: usize, sh: Shared) {
                 }
                 _ => {}
             }
-            let (body, init) = unwrap_init(&body);
-            let q = Query { conn: n, msg_id, salt, body, init };
+            let (body, init, device) = unwrap_init(&body);
+            let q = Query { conn: n, msg_id, salt, body, init, device };
             queries.lock().unwrap().push(q.clone());
             match handler(&q) {
                 Action::Reply(result) => {
@@ -333,6 +352,14 @@ fn serve(mut stream: TcpStream, n: usize, sh: Shared) {
                     }
                 }
                 Action::Drop => {
+                    let _ = c.stream.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
+                Action::KeyUnknown => {
+                    let mut f = 4u32.to_le_bytes().to_vec();
+                    f.extend_from_slice(&(-404i32).to_le_bytes());
+                    c.enc.apply(&mut f);
+                    let _ = c.stream.write_all(&f);
                     let _ = c.stream.shutdown(std::net::Shutdown::Both);
                     return;
                 }
@@ -672,13 +699,13 @@ fn network_return_skips_backoff() {
     let mut cfg = mock.config();
     // first address is dead (connection refused), so backoff grows
     let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    cfg.dcs = vec![DcOption { id: 2, addr: dead, media_only: false, secret: None }];
+    cfg.dcs = vec![DcOption { id: 2, addr: dead, media_only: false, secret: None, cdn: false }];
     let (tx, rx) = channel();
     let tx = Mutex::new(tx);
     let rt = Runtime::start(cfg, Arc::new(move |ev: NetEvent| drop(tx.lock().unwrap().send(ev)))).unwrap();
     let r = invoke(&rt, 3);
     std::thread::sleep(Duration::from_secs(4)); // several failed dials: backoff is now seconds
-    rt.set_dcs(vec![DcOption { id: 2, addr: mock.addr, media_only: false, secret: None }]);
+    rt.set_dcs(vec![DcOption { id: 2, addr: mock.addr, media_only: false, secret: None, cdn: false }]);
     rt.set_network(false);
     rt.set_network(true);
     let t = std::time::Instant::now();
@@ -730,4 +757,66 @@ fn mixed_kinds_and_cancels_end_exactly_once() {
         }
     }
     rt.shutdown();
+}
+
+#[test]
+fn cdn_connection_keeps_privacy_and_survives_key_loss() {
+    let mock = Mock::start(|q| match arg_of(q) {
+        Some(1) => Action::Reply(answer(1)),
+        Some(2) => {
+            let mut r = RPC_RESULT.to_le_bytes().to_vec();
+            r.extend_from_slice(&q.msg_id.to_le_bytes());
+            r.extend_from_slice(&answer(2));
+            Action::Send(vec![UPDATES_TOO_LONG.to_le_bytes().to_vec(), r])
+        }
+        Some(3) => Action::KeyUnknown,
+        _ => Action::Ignore,
+    });
+    let mut cfg = mock.config();
+    cfg.dcs = vec![DcOption { id: 203, addr: mock.addr, media_only: false, secret: None, cdn: true }];
+    cfg.auth_keys = vec![(203, Box::new(key()))];
+    // PFS stays on: a CDN must still use its permanent key directly (the mock could not
+    // complete a temporary-key exchange).
+    cfg.pfs = true;
+    let (tx, rx) = channel();
+    let tx = Mutex::new(tx);
+    let rt = Runtime::start(
+        cfg,
+        Arc::new(move |ev: NetEvent| {
+            let _ = tx.lock().unwrap().send(ev);
+        }),
+    )
+    .unwrap();
+    let call = |arg| rt.invoke(203, ConnKind::Main, Bytes::copy_from_slice(&echo(arg)));
+
+    assert_eq!(result_of(&rx, call(1)), answer(1));
+    let qs = mock.queries();
+    assert_eq!(qs[0].init.map(|i| i.1), Some(4242), "initConnection is still sent");
+    assert_eq!(qs[0].device.as_deref(), Some("n/a"), "the device model is hidden from the CDN");
+    assert_eq!(mock.plain.load(Ordering::SeqCst), 0, "no key exchange with a known key");
+
+    let r = call(2);
+    let got = wait(&rx, |ev| match ev {
+        NetEvent::Update { .. } => panic!("a CDN delivered an update"),
+        NetEvent::Result { req, body } if *req == r => Some(body.to_vec()),
+        _ => None,
+    });
+    assert_eq!(got, answer(2));
+
+    // -404: the key is dropped and a new one made; the request is kept, not failed.
+    let r = call(3);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while mock.plain.load(Ordering::SeqCst) == 0 {
+        assert!(std::time::Instant::now() < deadline, "no new key exchange after -404");
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(NetEvent::Failed { req, reason }) if req == r => panic!("CDN request failed: {reason:?}"),
+            _ => {}
+        }
+    }
+    rt.shutdown();
+    let reason = wait(&rx, |ev| match ev {
+        NetEvent::Failed { req, reason } if *req == r => Some(*reason),
+        _ => None,
+    });
+    assert_eq!(reason, FailReason::Shutdown, "the request waited for the new key");
 }

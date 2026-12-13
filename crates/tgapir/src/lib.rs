@@ -9,6 +9,12 @@
 //! - callbacks: every event goes to the [`EventSink`] given to [`Client::start`]
 //!   (lock-free, on a reactor thread);
 //! - futures: [`Client::call`] returns a future usable with any executor.
+//!
+//! CDN downloads: pass the keys of `help.getCdnConfig` ([`cdn_keys`]) to
+//! [`Config::rsa_keys`] or [`Client::set_rsa_keys`] and the CDN addresses of
+//! `help.getConfig` as [`DcOption`]s with `cdn: true`; then send `upload.getCdnFile` to
+//! the CDN's `dc_id`. Decrypting and checking the parts (AES-256-CTR, `FileHash`) is up
+//! to the host; [`mt_crypto`] has the primitives.
 
 pub mod password;
 mod rpc_error;
@@ -18,9 +24,11 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
+pub use mt_crypto;
+pub use mt_crypto::push::PushError;
 pub use mt_net::{
     ConnKind, ConnState, DcOption, EventSink, FailReason, InitParams, NetConfig as Config, NetEvent, Proxy, Remote,
-    RequestId, TransportConfig, default_dcs,
+    RequestId, RsaKey, TransportConfig, default_dcs,
 };
 pub use mt_proto::transport::{Framing, parse_secret};
 pub use mt_proto::{BufMut, Bytes};
@@ -152,6 +160,10 @@ impl Client {
     pub fn set_dcs(&self, dcs: Vec<DcOption>) {
         self.rt.set_dcs(dcs);
     }
+    /// Replace the extra server RSA keys (CDN keys, see [`cdn_keys`]).
+    pub fn set_rsa_keys(&self, keys: Vec<RsaKey>) {
+        self.rt.set_rsa_keys(keys);
+    }
     pub fn reset_auth_key(&self, dc: i32) {
         self.rt.reset_auth_key(dc);
     }
@@ -199,6 +211,26 @@ impl Drop for Call<'_> {
             self.client.rt.cancel(self.id);
         }
     }
+}
+
+/// The keys of a `help.getCdnConfig` answer (`cdnConfig`), for [`Config::rsa_keys`]
+/// or [`Client::set_rsa_keys`]. Keys that do not parse are skipped.
+pub fn cdn_keys(body: &[u8]) -> Result<Vec<RsaKey>, tl_types::Error> {
+    let tl::api::enums::CdnConfig::CdnConfig(c) = tl_types::Reader::new(body).read::<tl::api::enums::CdnConfig>()?;
+    let mut keys = Vec::new();
+    for k in c.public_keys.iter() {
+        let tl::api::enums::CdnPublicKey::CdnPublicKey(k) = k?;
+        if let Some(key) = k.public_key.as_str().ok().and_then(RsaKey::from_pem) {
+            keys.push(key);
+        }
+    }
+    Ok(keys)
+}
+
+/// Decrypt a push notification: `secret` is the 256-byte key given to
+/// `account.registerDevice`, `p` the payload's `p` field (base64url). Returns the JSON.
+pub fn decrypt_push(secret: &[u8; 256], p: &str) -> Result<Vec<u8>, PushError> {
+    mt_crypto::push::decrypt_push_b64(&mt_crypto::AuthKey::from_bytes(*secret), p)
 }
 
 /// Decode an answer as the return type of `R`.
@@ -282,5 +314,23 @@ mod owned_tests {
         let enums::NearestDc::NearestDc(v) = kept.get();
         assert_eq!((v.country.as_str(), v.this_dc), (Ok("RU"), 2));
         assert!(Owned::<enums::Config<'static>>::new(kept.bytes().clone()).is_err());
+    }
+
+    #[test]
+    fn cdn_keys_from_config() {
+        // cdnConfig { public_keys: [cdnPublicKey { 203, <PEM> }, cdnPublicKey { 204, "junk" }] }
+        const PEM: &str = "-----BEGIN RSA PUBLIC KEY-----\nMIIBCgKCAQEA6LszBcC1LGzyr992NzE0ieY+BSaOW622Aa9Bd4ZHLl+TuFQ4lo4g\n5nKaMBwK/BIb9xUfg0Q29/2mgIR6Zr9krM7HjuIcCzFvDtr+L0GQjae9H0pRB2OO\n62cECs5HKhT5DZ98K33vmWiLowc621dQuwKWSQKjWf50XYFw42h21P2KXUGyp2y/\n+aEyZ+uVgLLQbRA1dEjSDZ2iGRy12Mk5gpYc397aYp438fsJoHIgJ2lgMv5h7WY9\nt6N/byY9Nw9p21Og3AoXSL2q/2IJ1WRUhebgAdGVMlV1fkuOQoEzR7EdpqtQD9Cs\n5+bfo3Nhmcyvk5ftB0WkJ9z6bNZ7yxrP8wIDAQAB\n-----END RSA PUBLIC KEY-----\n";
+        let mut b = Vec::new();
+        b.extend_from_slice(&0x5725e40au32.to_le_bytes());
+        b.extend_from_slice(&0x1cb5c415u32.to_le_bytes());
+        b.extend_from_slice(&2i32.to_le_bytes());
+        for (dc, key) in [(203i32, PEM), (204, "junk")] {
+            b.extend_from_slice(&0xc982eabau32.to_le_bytes());
+            b.extend_from_slice(&dc.to_le_bytes());
+            tl_types::rt::write_bytes(&mut b, key.as_bytes());
+        }
+        let keys = cdn_keys(&b).unwrap();
+        assert_eq!(keys, vec![mt_crypto::rsa::PROD_KEY.clone()]);
+        assert!(cdn_keys(&b[..10]).is_err());
     }
 }

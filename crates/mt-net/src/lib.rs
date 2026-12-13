@@ -25,6 +25,7 @@ use std::thread::JoinHandle;
 
 use crossbeam_queue::SegQueue;
 pub use dc::default_dcs;
+pub use mt_crypto::rsa::RsaKey;
 pub use mt_proto::session::InitParams;
 pub use mt_proto::{Bytes, RequestId, TransportConfig};
 
@@ -61,6 +62,10 @@ pub struct DcOption {
     pub media_only: bool,
     /// Per-address MTProxy-style secret, if the server requires one.
     pub secret: Option<[u8; 16]>,
+    /// A CDN datacenter (`dcOption.cdn`). Connections to it get their own permanent key
+    /// (made with a key from [`NetConfig::rsa_keys`]), never PFS or authorization; its
+    /// `initConnection` hides the device and languages, and it delivers no updates.
+    pub cdn: bool,
 }
 
 /// Proxy to connect through.
@@ -120,6 +125,8 @@ pub enum NetEvent {
         body: Bytes,
     },
     /// A new permanent auth key: store it if the session should survive a restart.
+    /// CDN datacenters get keys too; storing them is optional (they are cheap to make
+    /// and the CDN may drop them at any time, which the runtime handles on its own).
     AuthKey {
         dc: i32,
         key: Box<[u8; 256]>,
@@ -167,6 +174,9 @@ pub struct NetConfig {
     /// (24 h, renewed on the fly), bound to the permanent key with `auth.bindTempAuthKey`.
     /// The permanent key then never encrypts traffic. On by default, as in the official apps.
     pub pfs: bool,
+    /// Server RSA keys besides the built-in one: the CDN keys of `help.getCdnConfig`
+    /// ([`RsaKey::from_pem`] of each `public_key`). Needed to connect to CDN datacenters.
+    pub rsa_keys: Vec<RsaKey>,
 }
 
 impl NetConfig {
@@ -180,6 +190,7 @@ impl NetConfig {
             proxy: None,
             workers: std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 2)),
             pfs: true,
+            rsa_keys: Vec::new(),
         }
     }
 }
@@ -201,6 +212,7 @@ pub(crate) enum Command {
     Resume,
     SetProxy(Option<Proxy>),
     SetDcs(Vec<DcOption>),
+    SetRsaKeys(Arc<[RsaKey]>),
     /// Another thread created (or dropped) the key of a datacenter.
     KeyChanged {
         dc: i32,
@@ -342,6 +354,13 @@ impl Runtime {
 
     pub fn set_dcs(&self, dcs: Vec<DcOption>) {
         self.broadcast(|| Command::SetDcs(dcs.clone()));
+    }
+
+    /// Replace the extra server RSA keys (see [`NetConfig::rsa_keys`]); used by key
+    /// exchanges that start afterwards.
+    pub fn set_rsa_keys(&self, keys: Vec<RsaKey>) {
+        let keys: Arc<[RsaKey]> = keys.into();
+        self.broadcast(|| Command::SetRsaKeys(keys.clone()));
     }
 
     /// Forget the auth key of a datacenter and create a new one on next use.
