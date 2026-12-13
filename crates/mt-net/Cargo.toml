@@ -1,0 +1,21 @@
+[package]
+name = "mt-net"
+description = "Non-blocking MTProto runtime on mio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+mt-proto.workspace = true
+mt-crypto.workspace = true
+tl-types = { workspace = true, default-features = false }
+mio = { version = "1", features = ["os-poll", "net"] }
+crossbeam-queue = "0.3"
+socket2 = "0.6"
+
+[dev-dependencies]
+sha2 = "0.10"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+tl-types = { workspace = true, features = ["debug"] }

@@ -1,0 +1,51 @@
+[package]
+name = "tl-types"
+description = "Zero-copy TL types generated from Telegram's schema (MTProto service + API)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[build-dependencies]
+tl-parser.workspace = true
+tl-gen.workspace = true
+
+[dev-dependencies]
+proptest = "1"
+
+[features]
+default = ["full", "debug"]
+# Debug derives on generated types (costs compile time).
+debug = []
+# Function namespaces of the API schema.
+full = ["ns-account", "ns-aicompose", "ns-auth", "ns-bots", "ns-channels", "ns-chatlists", "ns-communities", "ns-contacts", "ns-ephemeral", "ns-feed", "ns-folders", "ns-fragment", "ns-help", "ns-langpack", "ns-messages", "ns-payments", "ns-phone", "ns-photos", "ns-premium", "ns-smsjobs", "ns-stats", "ns-stickers", "ns-stories", "ns-toncenter", "ns-updates", "ns-upload", "ns-users", "ns-wallet"]
+ns-account = []
+ns-aicompose = []
+ns-auth = []
+ns-bots = []
+ns-channels = []
+ns-chatlists = []
+ns-communities = []
+ns-contacts = []
+ns-ephemeral = []
+ns-feed = []
+ns-folders = []
+ns-fragment = []
+ns-help = []
+ns-langpack = []
+ns-messages = []
+ns-payments = []
+ns-phone = []
+ns-photos = []
+ns-premium = []
+ns-smsjobs = []
+ns-stats = []
+ns-stickers = []
+ns-stories = []
+ns-toncenter = []
+ns-updates = []
+ns-upload = []
+ns-users = []
+ns-wallet = []

@@ -1,0 +1,22 @@
+[package]
+name = "mt-proto"
+description = "Sans-IO MTProto 2.0 core: transports, key exchange, sessions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+subtle = "2"
+tl-types = { workspace = true, default-features = false }
+mt-crypto.workspace = true
+crossbeam-queue = "0.3"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+rustc-hash = "2"
+smallvec = { version = "1", features = ["union", "const_generics"] }
+
+[dev-dependencies]
+sha1 = "0.10"
+tl-types = { workspace = true, features = ["debug"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

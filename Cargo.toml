@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["borz7zy"]
+publish = false
+
+[workspace.dependencies]
+tl-parser = { path = "crates/tl-parser" }
+tl-gen = { path = "crates/tl-gen" }
+tl-types = { path = "crates/tl-types" }
+mt-crypto = { path = "crates/mt-crypto" }
+mt-proto = { path = "crates/mt-proto" }
+mt-net = { path = "crates/mt-net" }
+tgapir = { path = "crates/tgapir" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = "symbols"
+
+[profile.release-size]
+inherits = "release"
+opt-level = "s"
+
+[profile.bench]
+inherits = "release"
+strip = "none"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.test]
+opt-level = 1

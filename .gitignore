@@ -1,0 +1,52 @@
+# Rust build output (also holds code tl-types generates from the schema in build.rs)
+/target/
+**/*.rs.bk
+
+# Generated from schema/telegram_api.tl by scripts/gen-java.sh (gradle runs it before a build)
+/android/src/main/java/org/tgapir/tl/Api.java
+
+# Native libraries built by scripts/build-android.sh / build-desktop.sh
+/android/src/main/jniLibs/
+*.so
+*.dylib
+*.dll
+*.a
+*.lib
+*.pdb
+
+# Android / Gradle / Java
+/android/build/
+/android/.cxx/
+.gradle/
+local.properties
+captures/
+*.apk
+*.aab
+*.aar
+*.dex
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.hprof
+
+# Profiling and benchmark leftovers
+perf.data*
+*.profraw
+*.profdata
+flamegraph*.svg
+
+# Editors and OS
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Local secrets and environment
+.env
+.env.*
+*.keystore
+*.jks

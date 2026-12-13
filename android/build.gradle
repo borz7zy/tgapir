@@ -1,0 +1,39 @@
+// Android library module: Java API (org.tgapir) + prebuilt libtgapir.so for the four ABIs.
+// Build the native libraries first: scripts/build-android.sh
+// org/tgapir/tl/Api.java is generated from the schema (not checked in): see generateTlJava.
+plugins {
+    id 'com.android.library'
+}
+
+android {
+    namespace 'org.tgapir'
+    compileSdk 35
+
+    defaultConfig {
+        minSdk 21
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64' }
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ['src/main/jniLibs']
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+// Generate the TL classes from schema/telegram_api.tl before compiling (needs cargo).
+def repoRoot = file('..')
+tasks.register('generateTlJava', Exec) {
+    workingDir repoRoot
+    commandLine 'bash', 'scripts/gen-java.sh'
+    inputs.files(fileTree(dir: "${repoRoot}/schema"), fileTree(dir: "${repoRoot}/crates/tl-gen/src"),
+            fileTree(dir: "${repoRoot}/crates/tl-parser/src"))
+    outputs.file('src/main/java/org/tgapir/tl/Api.java')
+}
+tasks.named('preBuild') { dependsOn 'generateTlJava' }

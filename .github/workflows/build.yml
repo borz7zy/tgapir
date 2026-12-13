@@ -1,0 +1,56 @@
+name: build
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  java:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - run: scripts/check-java.sh 20
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with: { ndk-version: r27c }
+      - run: cargo install cargo-ndk --locked
+      - run: scripts/build-android.sh --preset default
+        env: { ANDROID_NDK_HOME: "${{ steps.ndk.outputs.ndk-path }}" }
+      - uses: actions/upload-artifact@v4
+        with: { name: jniLibs, path: android/src/main/jniLibs }
+
+  desktop:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, lib: libtgapir.so }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, lib: tgapir.dll }
+          - { os: macos-latest, target: x86_64-apple-darwin, lib: libtgapir.dylib }
+          - { os: macos-latest, target: aarch64-apple-darwin, lib: libtgapir.dylib }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - run: cargo build --release -p tgapir-jni --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tgapir-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/${{ matrix.lib }}

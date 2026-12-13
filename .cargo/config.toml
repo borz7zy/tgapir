@@ -1,0 +1,33 @@
+# Per-target code generation.
+#
+# - aarch64: `aes_armv8` turns on the ARMv8 AES backend of the `aes` crate (runtime
+#   detected, falls back to software on cores without the crypto extension).
+# - armv7 (armeabi-v7a, e.g. Snapdragon 801 / Krait): NEON is mandatory on Android;
+#   enabling it lets LLVM vectorize the XOR/copy loops. AES uses the table backend.
+#   Scheduling for Cortex-A9 makes table AES ~8% faster (measured, same as tuning for
+#   Krait) without assuming hardware divide or VFPv4, which older armv7 cores lack.
+#   cortex-a9 implies NEON and Thumb-2 (per-feature flags for ARM are being phased out
+#   of rustc). Its fp16 conversions are never emitted: nothing here uses f16.
+# - Android x86 guarantees SSSE3, x86_64 SSE4.2 + POPCNT. AES-NI is detected at runtime.
+# - Desktop targets stay at the baseline ISA; AES-NI / SHA-NI are detected at runtime.
+
+[target.aarch64-linux-android]
+rustflags = ["--cfg", "aes_armv8", "-C", "target-feature=+neon"]
+
+[target.aarch64-apple-darwin]
+rustflags = ["--cfg", "aes_armv8"]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["--cfg", "aes_armv8"]
+
+[target.armv7-linux-androideabi]
+rustflags = ["-C", "target-cpu=cortex-a9"]
+
+[target.thumbv7neon-linux-androideabi]
+rustflags = ["-C", "target-cpu=cortex-a9"]
+
+[target.i686-linux-android]
+rustflags = ["-C", "target-feature=+ssse3"]
+
+[target.x86_64-linux-android]
+rustflags = ["-C", "target-feature=+sse4.2,+popcnt"]

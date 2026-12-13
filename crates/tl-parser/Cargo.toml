@@ -1,0 +1,11 @@
+[package]
+name = "tl-parser"
+description = "Parser for Telegram's TL schema language"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+crc32fast = "1"
