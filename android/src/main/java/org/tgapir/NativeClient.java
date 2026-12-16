@@ -128,6 +128,34 @@ public final class NativeClient implements AutoCloseable {
      * Returns the UTF-8 JSON, or null if the payload is not for this key or is damaged.
      */
     public static byte[] decryptPush(byte[] secret, String p) { return nDecryptPush(secret, p); }
+    /** {@code A} and {@code M1} of inputCheckPasswordSRP. */
+    public static final class SrpAnswer {
+        /** 256 bytes. */
+        public final byte[] a;
+        /** 32 bytes. */
+        public final byte[] m1;
+
+        SrpAnswer(byte[] a, byte[] m1) {
+            this.a = a;
+            this.m1 = m1;
+        }
+    }
+
+    /**
+     * 2FA: compute {@code A} and {@code M1} for auth.checkPassword (with {@code srp_id} of
+     * account.password) for the KDF passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow.
+     * Arguments are its {@code salt1, salt2, g, p} and account.password's {@code srp_B};
+     * {@code password} is UTF-8 and may be wiped by the caller afterwards.
+     *
+     * <p>Blocks for ~100 000 PBKDF2 rounds: call it off the UI thread.
+     * Returns null if the server's parameters are unsafe (bad prime, g or srp_B).
+     */
+    public static SrpAnswer srpAnswer(byte[] password, byte[] salt1, byte[] salt2, int g, byte[] p, byte[] srpB) {
+        byte[] r = nSrpAnswer(password, salt1, salt2, g, p, srpB);
+        if (r == null) return null;
+        return new SrpAnswer(java.util.Arrays.copyOfRange(r, 0, 256), java.util.Arrays.copyOfRange(r, 256, 288));
+    }
+
     public void resetAuthKey(int dc) { nResetAuthKey(handle, dc); }
     /** Give back a result/update frame. */
     public static void release(long frame) { nRelease(frame); }
@@ -156,6 +184,7 @@ public final class NativeClient implements AutoCloseable {
     private static native void nSetDcs(long h, int[] ids, String[] ips, int[] ports, int[] flags);
     private static native int nSetCdnKeys(long h, String[] pem);
     private static native byte[] nDecryptPush(byte[] secret, String p);
+    private static native byte[] nSrpAnswer(byte[] password, byte[] salt1, byte[] salt2, int g, byte[] p, byte[] srpB);
     private static native void nResetAuthKey(long h, int dc);
     private static native void nRelease(long frame);
     private static native int nLayer();

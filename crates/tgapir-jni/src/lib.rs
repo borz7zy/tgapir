@@ -1,7 +1,8 @@
 //! JNI bindings for `org.tgapir.NativeClient`.
 //!
 //! - Natives are registered in `JNI_OnLoad` (no mangled exports to look up).
-//! - Every native only enqueues a command: nothing blocks the calling Java thread.
+//! - Every client native only enqueues a command: nothing blocks the calling Java thread
+//!   (the static `nSrpAnswer` is the exception: it runs the slow 2FA KDF in place).
 //! - Results and updates reach Java as direct `ByteBuffer`s over the native packet
 //!   storage, with a frame handle the Java side gives back to `nRelease` when done:
 //!   no copy into a `byte[]`.
@@ -518,6 +519,57 @@ unsafe extern "system" fn n_decrypt_push(env: *mut JNIEnv, _cls: jclass, secret:
     .unwrap_or(null_mut())
 }
 
+/// Copy a Java `byte[]` (null = empty).
+unsafe fn byte_array(env: *mut JNIEnv, a: jbyteArray) -> Vec<u8> {
+    if a.is_null() {
+        return Vec::new();
+    }
+    unsafe {
+        let n = jni!(env, GetArrayLength, a);
+        let mut v = vec![0u8; n as usize];
+        jni!(env, GetByteArrayRegion, a, 0, n, v.as_mut_ptr() as *mut jbyte);
+        v
+    }
+}
+
+/// SRP for `auth.checkPassword`: `A (256) | M1 (32)`, or null on unsafe parameters.
+/// Blocks for the 100 000 PBKDF2 rounds: the Java side must call it off the UI thread.
+#[allow(clippy::too_many_arguments)]
+unsafe extern "system" fn n_srp_answer(
+    env: *mut JNIEnv,
+    _cls: jclass,
+    password: jbyteArray,
+    salt1: jbyteArray,
+    salt2: jbyteArray,
+    g: jint,
+    p: jbyteArray,
+    srp_b: jbyteArray,
+) -> jbyteArray {
+    guard(|| unsafe {
+        let mut pass = byte_array(env, password);
+        let ans = tgapir::mt_crypto::srp::check_password(
+            &pass,
+            &byte_array(env, salt1),
+            &byte_array(env, salt2),
+            g,
+            &byte_array(env, p),
+            &byte_array(env, srp_b),
+        );
+        pass.fill(0);
+        std::hint::black_box(&pass);
+        let ans = ans.ok()?;
+        let arr = jni!(env, NewByteArray, 288);
+        if arr.is_null() {
+            clear_exception(env);
+            return None;
+        }
+        jni!(env, SetByteArrayRegion, arr, 0, 256, ans.a.as_ptr() as *const jbyte);
+        jni!(env, SetByteArrayRegion, arr, 256, 32, ans.m1.as_ptr() as *const jbyte);
+        Some(arr)
+    })
+    .unwrap_or(null_mut())
+}
+
 unsafe extern "system" fn n_reset_auth_key(_env: *mut JNIEnv, _cls: jclass, h: jlong, dc: jint) {
     guard(|| unsafe { client(h).map(|c| c.reset_auth_key(dc)) });
 }
@@ -573,6 +625,7 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
             method(c"nSetDcs", c"(J[I[Ljava/lang/String;[I[I)V", n_set_dcs as *mut c_void),
             method(c"nSetCdnKeys", c"(J[Ljava/lang/String;)I", n_set_cdn_keys as *mut c_void),
             method(c"nDecryptPush", c"([BLjava/lang/String;)[B", n_decrypt_push as *mut c_void),
+            method(c"nSrpAnswer", c"([B[B[BI[B[B)[B", n_srp_answer as *mut c_void),
             method(c"nResetAuthKey", c"(JI)V", n_reset_auth_key as *mut c_void),
             method(c"nRelease", c"(J)V", n_release as *mut c_void),
             method(c"nLayer", c"()I", n_layer as *mut c_void),
