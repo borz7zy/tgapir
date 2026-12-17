@@ -944,6 +944,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tgapir-capi"
+version = "0.1.0"
+dependencies = [
+ "tgapir",
+]
+
+[[package]]
 name = "tgapir-jni"
 version = "0.1.0"
 dependencies = [

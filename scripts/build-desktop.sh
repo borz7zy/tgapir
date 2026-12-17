@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the JNI library for desktop JVMs.
+# Build the desktop libraries: JNI (libtgapir) and C ABI (libtgapir_c + include/).
 #   scripts/build-desktop.sh [--size speed|small] [target...]
 # Without targets, builds for the host. Cross targets need their linker/SDK
 # (cargo-zigbuild or cargo-xwin work well from Linux):
@@ -14,16 +14,16 @@ if [[ "${1:-}" == --size ]]; then
   shift 2
 fi
 if [[ $# -eq 0 ]]; then
-  cargo build --profile "$profile" -p tgapir-jni
+  cargo build --profile "$profile" -p tgapir-jni -p tgapir-capi
   exit
 fi
 for t in "$@"; do
   rustup target add "$t" >/dev/null
   if command -v cargo-zigbuild >/dev/null && [[ "$t" != *msvc ]]; then
-    cargo zigbuild --profile "$profile" -p tgapir-jni --target "$t"
+    cargo zigbuild --profile "$profile" -p tgapir-jni -p tgapir-capi --target "$t"
   elif command -v cargo-xwin >/dev/null && [[ "$t" == *msvc ]]; then
-    cargo xwin build --profile "$profile" -p tgapir-jni --target "$t"
+    cargo xwin build --profile "$profile" -p tgapir-jni -p tgapir-capi --target "$t"
   else
-    cargo build --profile "$profile" -p tgapir-jni --target "$t"
+    cargo build --profile "$profile" -p tgapir-jni -p tgapir-capi --target "$t"
   fi
 done

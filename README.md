@@ -1,6 +1,6 @@
 # tgapir
 
-MTProto 2.0 client on Rust with JNI bindings. **Telegram API transport only**: connection,
+MTProto 2.0 client on Rust with JNI and C/C++ bindings. **Telegram API transport only**: connection,
 auth-key creation, encryption, sending requests, receiving results and updates. No session
 database and no caches (peers, files, messages, pts): the host application owns all of that.
 Auth keys come in through the config and leave through the `AuthKey` event.
@@ -20,6 +20,7 @@ Schema: `schema/telegram_api.tl` + `mtproto_api.tl` from tdlib master, **layer 2
 | `mt-net` | mio reactor: connections, timers, reconnects, key registry |
 | `tgapir` | public Rust API: `Client`, typed `invoke`, `call` futures, `RpcError`, 2FA `password::srp_answer` |
 | `tgapir-jni` | `libtgapir.so` / `.dll` / `.dylib`, natives for `org.tgapir.NativeClient` |
+| `tgapir-capi` | `libtgapir_c` (shared + static), C ABI `include/tgapir.h`, C++17 wrapper `include/tgapir.hpp` |
 
 ## Design
 
@@ -75,7 +76,7 @@ cargo test --workspace
 scripts/build-android.sh                      # preset "default": 4 ABIs -> android/src/main/jniLibs
 scripts/build-android.sh --preset small       # optimized for size
 scripts/build-android.sh --help               # all presets and options
-scripts/build-desktop.sh [--size small] [target...]
+scripts/build-desktop.sh [--size small] [target...]   # JNI + C libraries
 ```
 
 The developer picks the build configuration:
@@ -146,6 +147,29 @@ long req = c.invoke(2, NativeClient.KIND_MAIN, directBuffer, 0, len);
 // callback.onResult(req, body, frame) -> ... NativeClient.release(frame);
 ```
 
+C (`crates/tgapir-capi/include/tgapir.h`):
+
+```c
+tgapir_callbacks cb = { .user_data = app, .on_result = on_result, .on_update = on_update,
+                        .on_auth_key = save_key, .on_release = free_app };
+tgapir_client c = tgapir_create(&params, &cb);          /* 0 on failure */
+tgapir_request req = tgapir_invoke(c, 2, TGAPIR_KIND_MAIN, tl, tl_len);
+/* on_result(app, req, frame): tgapir_frame_data(frame, &len) is valid during the call;
+   tgapir_frame_retain(frame) keeps it without a copy, tgapir_frame_free releases it. */
+tgapir_destroy(c);
+```
+
+C++ (`tgapir.hpp`, header-only over the C ABI): derive from `tgapir::Handler`, then
+`tgapir::Client client(params, std::make_shared<App>())`. Frames are `FrameView` (borrowed) and
+`Frame` (owned, RAII), and the destructor stops the client.
+
+Clients are registry ids, not pointers, so a stale id does nothing. Callbacks run on reactor
+threads, and `on_release` runs once after the last of them. Link with `-ltgapir_c`.
+For the static library, also link the system libraries: on Linux
+`-lpthread -ldl -lm -lrt -lutil -lgcc_s` (`cargo rustc -p tgapir-capi --lib --crate-type staticlib
+-- --print native-static-libs` prints the list for any target). Check `tgapir_abi_version()`
+against `TGAPIR_ABI_VERSION`.
+
 ## Examples
 
 Live examples and Java checks need your own app credentials from https://my.telegram.org:
@@ -160,6 +184,8 @@ Live examples and Java checks need your own app credentials from https://my.tele
 - `cargo run -p mt-net --example faketls_proxy` / `--example socks5_proxy`: a local MTProxy
   (fake-TLS) / SOCKS5 server, then `help.getConfig` through it. A real proxy works with
   `TG_PROXY=host:port TG_SECRET=ee...` / `TG_SOCKS=host:port`.
+- `crates/tgapir-capi/examples/c/get_config.c` / `hello.cpp`: `help.getConfig` on the test servers
+  from C / C++ (build commands at the top of each file).
 - `android/src/test/java/org/tgapir/LiveCheck.java`: JNI check on a desktop JVM or on Android via `app_process`.
 
 ## Numbers on a phone (OnePlus 8 Pro, Snapdragon 865)

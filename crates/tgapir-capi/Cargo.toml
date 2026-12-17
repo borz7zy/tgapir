@@ -1,0 +1,18 @@
+[package]
+name = "tgapir-capi"
+description = "C ABI of tgapir (include/tgapir.h, include/tgapir.hpp)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+name = "tgapir_c"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+neon-armv7 = ["tgapir/neon-armv7"]
+
+[dependencies]
+tgapir = { workspace = true, default-features = false }
